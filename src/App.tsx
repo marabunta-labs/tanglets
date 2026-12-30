@@ -1,4 +1,5 @@
 import { useDeferredValue, useMemo, useRef, useState } from 'react'
+import More from './components/More'
 import Painter from './components/Painter'
 import { LANGS, useI18n, type Key, type Lang } from './i18n'
 import { COLORS, drawTangle, KINDS, PALETTE, type Kind } from './lib/draw'
@@ -87,6 +88,7 @@ export default function App() {
   const [withSolution, setWithSolution] = useState(true)
   const [solved, setSolved] = useState(false)
   const [status, setStatus] = useState('')
+  const [saved, setSaved] = useState(false)
 
   // ---------- from the settings to the sheet ----------
   // big tangles take a moment, so the controls do not wait for them
@@ -150,7 +152,7 @@ export default function App() {
   }
 
   // ---------- changes ----------
-  const go = (s: Step) => { setStep(s); setPainting(false); scrollTo(0, 0) }
+  const go = (s: Step) => { setStep(s); setPainting(false); setSaved(false); scrollTo(0, 0) }
   // shapes are filled by the app, not by hand
   const pick = (s: Shape) => { setShape(s); setWay('auto'); setPainting(false) }
   const openShape = async (f?: File) => {
@@ -170,6 +172,7 @@ export default function App() {
       else for (const [i, s] of sheets.entries()) await (type === 'png' ? exportPng : exportSvg)(s, i ? `${name}-solution` : name)
       track(`export_${type}`, { kind, ropes: n, mode, shape })
       setStatus('')
+      setSaved(true)
     } catch {
       setStatus(t('exportErr'))
     }
@@ -319,8 +322,10 @@ export default function App() {
           )}
 
           {status && <p className="busy" role="status">{status}</p>}
+          {saved && <More here="tanglets" lang={lang} place="saved" />}
           {next && <button className="primary" onClick={() => go(next[0])}>{t('next')}: {t(next[1])} →</button>}
           <footer>
+            {!saved && <More here="tanglets" lang={lang} place="foot" />}
             <small><a href="https://ko-fi.com/marabunta" target="_blank" rel="noopener noreferrer"
               onClick={() => track('kofi_click', { project: 'tanglets', link_url: 'https://ko-fi.com/marabunta' })}>{t('kofiText')}</a> · <a href="https://marabunta-labs.vercel.app">Marabunta Labs</a> · <a href="/privacy.html">{t('privacyLink')}</a></small>
           </footer>

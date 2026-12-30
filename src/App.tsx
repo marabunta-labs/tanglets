@@ -1,12 +1,16 @@
 import { useDeferredValue, useMemo, useRef, useState } from 'react'
+import Painter from './components/Painter'
 import { LANGS, useI18n, type Key, type Lang } from './i18n'
 import { COLORS, drawTangle, KINDS, PALETTE, type Kind } from './lib/draw'
 import { arrange, MOST } from './lib/drawn'
 import { exportPdf, exportPng, exportSvg } from './lib/export'
-import { fromFile, fromText, trim, type Picture } from './lib/images'
+import { fromFile, fromText, sketch, trim, type Picture } from './lib/images'
 import { DUDS, pieces, PRIZES, THEMES } from './lib/marks'
+import { guessGap, silhouette } from './lib/mask'
 import { rng } from './lib/random'
-import { frameFor, gridFor, layout, PAPERS, toSvg, type Design, type Mark, type Page, type Paper } from './lib/sheet'
+import { fill } from './lib/room'
+import { SHAPE_IDS, SHAPES, type ShapeId } from './lib/shapes'
+import { facesFor, frameFor, gridFor, layout, PAPERS, toSvg, type Design, type Mark, type Page, type Paper } from './lib/sheet'
 import { clearPlan, tangle, THICKEST, type Pt } from './lib/tangle'
 import { track } from './lib/track'
 
@@ -18,6 +22,8 @@ type Colors = 'same' | 'each' | 'blank'
 type Mode = 'pairs' | 'prize' | 'labels'
 const MODES: [Mode, Key][] = [['pairs', 'pairsHint'], ['prize', 'prizeHint'], ['labels', 'labelsHint']]
 type Side = 'start' | 'goal'
+/** What the ropes fill: the whole page, a ready-made shape or a drawing of the user. */
+type Shape = 'page' | 'own' | ShapeId
 
 /** What the user typed: names stay as text, emojis become pictures. */
 const mark = (s: string): Mark => (/[\p{L}\p{N}]/u.test(s) ? s : fromText(s))
@@ -28,7 +34,7 @@ const settled = (kind: Kind) => (kind === 'pipe' ? 0 : 60)
 /** A short rope with a corkscrew, to show what each kind looks like. */
 const SAMPLES = Object.fromEntries(KINDS.map((kind) => {
   const way = { from: 0, to: 0, nodes: Array.from({ length: 4 }, (_, j): [number, number] => [1, j]), coils: [{ a: 0, b: 3, hand: 1 as const }] }
-  const t = tangle({ n: 1, cols: 2, rows: 3, slots: [1], ways: [way] }, 23, 40, 0.34, 0, 1)
+  const t = tangle({ n: 1, cols: 2, rows: 3, ways: [way] }, 23, 40, 0.34, 0, 1)
   const strands = t.strands.map((r) => ({ ...r, pts: r.pts.map((p) => ({ x: p.y, y: p.x - 1.5 })), dir: r.dir.map((d) => ({ x: d.y, y: d.x })) }))
   return [kind, toSvg({ w: 40, h: 20, items: drawTangle({ ...t, strands }, kind, [COLORS[kind]]) })]
 })) as Record<Kind, string>
@@ -56,6 +62,11 @@ export default function App() {
   const [kind, setKind] = useState<Kind>('rope')
   const [colors, setColors] = useState<Colors>('same')
   const [color, setColor] = useState(COLORS.rope)
+  const [shape, setShape] = useState<Shape>('page')
+  const [own, setOwn] = useState<ImageData | null>(null)
+  const [tint, setTint] = useState('#e5e7eb')
+  const [tinted, setTinted] = useState(true)
+  const [painting, setPainting] = useState(false)
   const [thick, setThick] = useState(0.3)
   const [level, setLevel] = useState(LEVELS.medium)
   const [tightness, setTightness] = useState({ auto: 0.8, hand: 0 })
@@ -66,7 +77,7 @@ export default function App() {
   const [seed, setSeed] = useState(1)
   const [mode, setMode] = useState<Mode>('pairs')
   const [text, setText] = useState<Record<Side, string>>({ start: THEMES[0][0], goal: THEMES[0][1] })
-  const [own, setOwn] = useState<Record<Side, Picture[]>>({ start: [], goal: [] })
+  const [added, setAdded] = useState<Record<Side, Picture[]>>({ start: [], goal: [] })
   const [numbered, setNumbered] = useState(true)
   const [prize, setPrize] = useState<Mark>(() => mark(PRIZES[0]))
   const [dud, setDud] = useState<Mark>(null)
@@ -81,36 +92,41 @@ export default function App() {
   // big tangles take a moment, so the controls do not wait for them
   const lines = drawn[drawn.length - 1], tight = tightness[way]
   const withAnswers = mode === 'labels' && answers
+  const source = useMemo(() => (shape === 'own' ? own : shape === 'page' ? null : sketch((g) => g.fill(new Path2D(SHAPES[shape])))), [shape, own])
+  const mask = useMemo(() => source && silhouette(source, 40, shape === 'own' ? guessGap(source, 40) : 0), [source, shape])
   // straight pipes leave no room for thicker corkscrews
-  const thickest = kind === 'pipe' && way === 'auto' ? 0.3 : THICKEST
+  const thickest = kind === 'pipe' && way === 'auto' && !mask ? 0.3 : THICKEST
   const wanted = useMemo(() => {
     const n = way === 'hand' ? lines.length : level.n
-    return { n, page, text, ...gridFor(page, n, level.tangled, tight), coils: level.coils, thick: Math.min(thick, thickest), tight, wavy: settled(kind), seed, lines: way === 'hand' ? lines : null, frame: frameFor(page, Math.max(1, n), markSize, withAnswers) }
-  }, [way, lines, level, page, text, tight, thick, thickest, kind, seed, markSize, withAnswers])
+    return { n, page, text, mask, faces: facesFor(page, n, level.tangled, tight), ...gridFor(page, n, level.tangled, tight), coils: level.coils, thick: Math.min(thick, thickest), tight, wavy: mask ? 60 : settled(kind), seed, lines: way === 'hand' ? lines : null, markSize, withAnswers }
+  }, [way, lines, level, page, text, mask, tight, thick, thickest, kind, seed, markSize, withAnswers])
   const set = useDeferredValue(wanted)
-  const { n, cols, rows, coils, wavy, frame } = set, { across, along } = frame
+  const { n, cols, rows, faces, coils, wavy } = set
   // titles and margins do not change the puzzle, nor does thickness up to 0.3
   const firm = Math.max(0.3, set.thick)
-  const plan = useMemo(() => (set.lines ? null : clearPlan({ n, cols, rows, coils, wavy, thick: firm, tight: set.tight, seed: set.seed })), [set.lines, n, cols, rows, coils, wavy, firm, set.tight, set.seed])
-  const ropes = useMemo(() => (plan ? tangle(plan.plan, across, along, set.thick, wavy, set.seed, plan.tight) : arrange(set.lines ?? [], across, along, set.thick, set.tight, set.seed)), [plan, across, along, wavy, set.lines, set.thick, set.tight, set.seed])
+  const filled = useMemo(() => set.mask && fill(set.mask, faces, { n, coils, wavy, thick: firm, tight: set.tight, seed: set.seed }), [set.mask, faces, n, coils, wavy, firm, set.tight, set.seed])
+  const paged = useMemo(() => (set.lines || filled ? null : clearPlan({ n, cols, rows, coils, wavy, thick: firm, tight: set.tight, seed: set.seed })), [set.lines, filled, n, cols, rows, coils, wavy, firm, set.tight, set.seed])
+  const plan = filled ?? paged, room = filled?.room
+  const frame = useMemo(() => frameFor(set.page, Math.max(1, n), set.markSize, set.withAnswers, room), [set.page, n, set.markSize, set.withAnswers, room]), { across, along } = frame
+  const ropes = useMemo(() => (plan ? tangle(plan.plan, across, along, set.thick, wavy, set.seed, plan.tight, room) : arrange(set.lines ?? [], across, along, set.thick, set.tight, set.seed)), [plan, room, across, along, wavy, set.lines, set.thick, set.tight, set.seed])
 
   const design = useMemo((): Design => {
     const numbers = Array.from({ length: n }, (_, k) => String(k + 1))
     // what is missing is taken from the first set
     const list = (side: Side): Mark[] => {
-      const mine = [...own[side], ...pieces(set.text[side]).map(mark)]
+      const mine = [...added[side], ...pieces(set.text[side]).map(mark)]
       return [...mine, ...pieces(THEMES[0][side === 'start' ? 0 : 1]).map(mark).filter((p) => !mine.includes(p))].slice(0, n)
     }
     const place = Math.floor(rng(set.seed * 31 + n)() * n)
     return {
-      kind, page: set.page, frame, answers: withAnswers,
+      kind, page: set.page, frame, answers: set.withAnswers, tint: tinted ? tint : null,
       // the ones drawn by hand keep their colour when others come between them
       colors: numbers.map((_, k) => (colors === 'blank' ? null : colors === 'each' ? PALETTE[!plan ? ropes.strands.findIndex((r) => r.from === k) : k] : color)),
       starts: mode === 'labels' || (mode === 'prize' && numbered) ? numbers : list('start'),
       ends: mode === 'labels' ? numbers.map((_, k) => String.fromCharCode(65 + k)) : mode === 'prize' ? numbers.map((_, k) => (k === place ? prize : dud)) : list('goal'),
       prize: mode === 'prize' ? place : null,
     }
-  }, [n, own, set.text, set.seed, plan, ropes, kind, set.page, frame, withAnswers, colors, color, mode, numbered, prize, dud])
+  }, [n, added, set.text, set.seed, plan, ropes, kind, set.page, frame, set.withAnswers, tinted, tint, colors, color, mode, numbered, prize, dud])
   const sheet = useMemo(() => layout(design, ropes, solved), [design, ropes, solved])
   const svg = useMemo(() => toSvg(sheet), [sheet])
 
@@ -134,7 +150,13 @@ export default function App() {
   }
 
   // ---------- changes ----------
-  const go = (s: Step) => { setStep(s); scrollTo(0, 0) }
+  const go = (s: Step) => { setStep(s); setPainting(false); scrollTo(0, 0) }
+  // shapes are filled by the app, not by hand
+  const pick = (s: Shape) => { setShape(s); setWay('auto'); setPainting(false) }
+  const openShape = async (f?: File) => {
+    if (!f) return
+    try { setOwn(await fromFile(f, 800)); pick('own'); setStatus('') } catch { setStatus(t('readErr')) }
+  }
   const open = async (files: FileList | null, take: (p: Picture[]) => void) => {
     if (!files?.length) return
     try { take(await Promise.all([...files].map(async (f) => trim(await fromFile(f, 600))))); setStatus('') } catch { setStatus(t('readErr')) }
@@ -146,7 +168,7 @@ export default function App() {
     try {
       if (type === 'pdf') await exportPdf(sheets, name)
       else for (const [i, s] of sheets.entries()) await (type === 'png' ? exportPng : exportSvg)(s, i ? `${name}-solution` : name)
-      track(`export_${type}`, { kind, ropes: n, mode })
+      track(`export_${type}`, { kind, ropes: n, mode, shape })
       setStatus('')
     } catch {
       setStatus(t('exportErr'))
@@ -160,8 +182,8 @@ export default function App() {
     <fieldset className="things" key={which}>
       <legend>{t(which)}</legend>
       <input type="text" value={text[which]} placeholder={t('emojis')} aria-label={`${t(which)}: ${t('emojis')}`} onChange={(e) => setText({ ...text, [which]: e.target.value })} />
-      <label className="btn">{t('pictures')}<input type="file" accept="image/*" multiple onChange={(e) => { void open(e.target.files, (p) => setOwn((o) => ({ ...o, [which]: [...o[which], ...p] }))); e.target.value = '' }} /></label>
-      {own[which].length > 0 && <button onClick={() => setOwn({ ...own, [which]: [] })}>{t('removePictures')}</button>}
+      <label className="btn">{t('pictures')}<input type="file" accept="image/*" multiple onChange={(e) => { void open(e.target.files, (p) => setAdded((o) => ({ ...o, [which]: [...o[which], ...p] }))); e.target.value = '' }} /></label>
+      {added[which].length > 0 && <button onClick={() => setAdded({ ...added, [which]: [] })}>{t('removePictures')}</button>}
     </fieldset>
   )
   /** One picture: some ready to pick, an emoji or a file. */
@@ -201,12 +223,27 @@ export default function App() {
               </div>
               <Seg label={t('colors')} value={colors} options={[['same', t('same')], ['each', t('each')], ['blank', t('blank')]]} onChange={setColors} />
               {colors === 'same' ? <label className="check"><input type="color" value={color} onChange={(e) => setColor(e.target.value)} />{t('color')}</label> : <p className="hint">{t(colors === 'each' ? 'eachHint' : 'blankHint')}</p>}
+              <div className="row" role="group" aria-label={t('shape')}>
+                <span>{t('shape')}</span>
+                <div className="tiles">
+                  <button className={shape === 'page' ? 'on' : ''} aria-pressed={shape === 'page'} onClick={() => pick('page')}><svg viewBox="0 0 800 800"><path d="M170 60H630V740H170Z" /></svg>{t('wholePage')}</button>
+                  {SHAPE_IDS.map((id) => <button key={id} className={shape === id ? 'on' : ''} aria-pressed={shape === id} onClick={() => pick(id)}><svg viewBox="0 0 800 800"><path d={SHAPES[id]} /></svg>{t(id)}</button>)}
+                  {own && <button className={shape === 'own' ? 'on' : ''} aria-pressed={shape === 'own'} onClick={() => pick('own')}><span className="mine">★</span>{t('mine')}</button>}
+                </div>
+              </div>
+              <div className="btns">
+                <label className="btn">{t('uploadShape')}<input type="file" accept="image/*" onChange={(e) => { void openShape(e.target.files?.[0]); e.target.value = '' }} /></label>
+                <button onClick={() => { setPainting(true); scrollTo(0, 0) }}>{t(source ? 'retouch' : 'paint')}</button>
+              </div>
+              {source && !mask && <p className="err">{t('shapeNone')}</p>}
+              {set.mask && !filled && <p className="err">{t('shapeFull')}</p>}
+              {mask && <label className="check"><input type="checkbox" checked={tinted} onChange={(e) => setTinted(e.target.checked)} />{t('tint')}{tinted && <input type="color" aria-label={t('tint')} value={tint} onChange={(e) => setTint(e.target.value)} />}</label>}
             </>
           )}
 
           {step === 'level' && (
             <>
-              <Seg label={t('how')} value={way} options={[['auto', t('auto')], ['hand', t('hand')]]} onChange={(v) => { setWay(v); setSolved(false) }} />
+              <Seg label={t('how')} value={way} options={[['auto', t('auto')], ['hand', t('hand')]]} onChange={(v) => { if (v === 'hand') setShape('page'); setWay(v); setSolved(false) }} />
               {way === 'hand' ? (
                 <>
                   <p className="hint">{t(lines.length < MOST ? 'handHint' : 'handFull')}</p>
@@ -238,7 +275,7 @@ export default function App() {
               {mode === 'pairs' && (
                 <div className="row" role="group" aria-label={t('sets')}>
                   <span>{t('sets')}</span>
-                  <div className="sets">{THEMES.map(([start, goal]) => <button key={start} onClick={() => { setText({ start, goal }); setOwn({ start: [], goal: [] }) }}>{pieces(start).slice(0, 2).join('')} → {pieces(goal).slice(0, 2).join('')}</button>)}</div>
+                  <div className="sets">{THEMES.map(([start, goal]) => <button key={start} onClick={() => { setText({ start, goal }); setAdded({ start: [], goal: [] }) }}>{pieces(start).slice(0, 2).join('')} → {pieces(goal).slice(0, 2).join('')}</button>)}</div>
                 </div>
               )}
               {mode === 'prize' && (
@@ -290,6 +327,7 @@ export default function App() {
         </aside>
 
         <main className="work">
+          {painting ? <Painter t={t} from={source} onCancel={() => setPainting(false)} onDone={(d) => { setOwn(d); pick('own') }} /> : <>
           <div className="bar">
             <button onClick={() => setSeed((s) => s + 1)}>↻ {t(way === 'hand' ? 'overs' : 'again')}</button>
             <label className="check"><input type="checkbox" checked={solved} onChange={(e) => setSolved(e.target.checked)} />{t('showSolution')}</label>
@@ -306,6 +344,7 @@ export default function App() {
               </svg>
             )}
           </div>
+          </>}
         </main>
       </div>
     </div>

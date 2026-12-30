@@ -28,6 +28,13 @@ export async function fromFile(file: Blob, max: number): Promise<ImageData> {
   }
 }
 
+/** Draws on a square canvas of 800 × 800. */
+export function sketch(draw: (g: CanvasRenderingContext2D) => void): ImageData {
+  const c = canvas(800, 800)
+  draw(pen(c))
+  return pen(c).getImageData(0, 0, 800, 800)
+}
+
 export type Picture = { url: string; w: number; h: number }
 
 /** Trims the transparent borders, so that the picture fills its place. */

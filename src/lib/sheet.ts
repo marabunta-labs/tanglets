@@ -1,6 +1,7 @@
 /** Lays a puzzle out on paper as a list of simple things to draw, in millimetres. SVG and PDF are made from it. */
 import { drawTangle, INK, PALETTE, type Item, type Kind } from './draw.ts'
 import type { Picture } from './images.ts'
+import { GAP, type Room } from './room.ts'
 import type { Pt, Tangle } from './tangle.ts'
 
 export const PAPERS = { a4: [210, 297], a5: [148, 210], letter: [215.9, 279.4], square: [215.9, 215.9] } as const
@@ -21,12 +22,16 @@ export type Design = {
   answers: boolean
   page: Page
   frame: Frame
+  /** Colour behind the ropes when they fill a shape. */
+  tint?: string | null
 }
 export type Sheet = { w: number; h: number; items: Item[] }
 
 /** Gaps for the answers go in two rows when they are too close together. */
 const answerRows = (page: Page, n: number) => ((paperSize(page)[0] - 2 * page.margin) / n < 25 ? 2 : 1)
 const ANSWERS = 12
+/** Between the end of a rope and what goes there. */
+const AWAY = 3
 
 export function paperSize(p: Page): [number, number] {
   const [w, h] = PAPERS[p.paper]
@@ -40,14 +45,25 @@ export function gridFor(page: Page, n: number, tangled: number, tight = 0) {
   return { cols, rows: Math.max(3, Math.round((along / across) * (cols + 0.8) - 1.8)) }
 }
 
-/** Where everything goes. Ropes run along the longest side of the page: `across` and `along` is the room they have. */
-export type Frame = { x: number; y: number; across: number; along: number; sideways: boolean; mark: number; area: { x: number; y: number; w: number; h: number } }
+/** About how many faces the grid of a shape has: some more than a page, for it to be recognised. */
+export const facesFor = (page: Page, n: number, tangled: number, tight: number) => 60 + 0.65 * gridFor(page, n, tangled, tight).cols ** 2
 
-export function frameFor(page: Page, n: number, markSize: number, answers: boolean): Frame {
-  const [w, h] = paperSize(page), sideways = w > h
+/** Where everything goes. Ropes run along the longest side of the page: `across` and `along` is the room they have. If they fill a shape, `outline` is what it looks like and `spots` the places of what goes at the ends. */
+export type Frame = { x: number; y: number; across: number; along: number; sideways: boolean; mark: number; area: { x: number; y: number; w: number; h: number }; spots?: Pt[]; outline?: Pt[] }
+
+export function frameFor(page: Page, n: number, markSize: number, answers: boolean, room?: Room | null): Frame {
+  const [w, h] = paperSize(page), sideways = w > h && !room
   const top = page.margin + (page.title.trim() ? 13 : 0) + (page.text.trim() ? 8 : 0)
   const area = { x: page.margin, y: top, w: w - 2 * page.margin, h: h - top - page.margin - (answers ? ANSWERS * answerRows(page, n) + 3 : 0) }
-  const across = sideways ? area.h : area.w, mark = Math.min(markSize, (across / n) * 0.92), band = mark + 3
+  // the biggest shape that leaves room around for the ends
+  if (room) for (let k = Math.min(area.w / room.w, area.h / room.h); ; k *= 0.98) {
+    const mark = Math.min(markSize, room.mark * k), away = Math.min(AWAY, GAP * k) + mark / 2, spots = room.ends.map(({ p, d }) => ({ x: p.x * k - d.x * away, y: p.y * k - d.y * away }))
+    const [x0, x1] = [Math.min, Math.max].map((f, i) => f(i * room.w * k, ...spots.map((p) => p.x + (i - 0.5) * mark))), [y0, y1] = [Math.min, Math.max].map((f, i) => f(i * room.h * k, ...spots.map((p) => p.y + (i - 0.5) * mark)))
+    if (x1 - x0 > area.w || y1 - y0 > area.h) continue
+    const x = area.x + (area.w - x0 - x1) / 2, y = area.y + (area.h - y0 - y1) / 2
+    return { x, y, across: room.w * k, along: room.h * k, sideways, mark, area, spots, outline: room.outline.map((p) => ({ x: x + p.x * k, y: y + p.y * k })) }
+  }
+  const across = sideways ? area.h : area.w, mark = Math.min(markSize, (across / n) * 0.92), band = mark + AWAY
   return { x: area.x + (sideways ? band : 0), y: area.y + (sideways ? 0 : band), across, along: (sideways ? area.w : area.h) - 2 * band, sideways, mark, area }
 }
 
@@ -55,7 +71,7 @@ const circle = (x: number, y: number, r: number): Pt[] => Array.from({ length: 4
 
 export function layout(d: Design, t: Tangle, solution: boolean): Sheet {
   const { page, frame: f } = d, [w, h] = paperSize(page), n = t.strands.length
-  const items: Item[] = []
+  const items: Item[] = d.tint && f.outline ? [{ t: 'fill', paths: [f.outline], color: d.tint }] : []
   // long texts shrink to fit; 0.56 is the average width of a letter
   const write = (text: string, y: number, size: number, bold: boolean) => {
     const s = text.trim()
@@ -72,7 +88,7 @@ export function layout(d: Design, t: Tangle, solution: boolean): Sheet {
   const colors = solution ? t.strands.map((_, k) => (d.prize === null ? (apart ? d.colors[k] : PALETTE[k % PALETTE.length]) : t.strands.find((r) => r.from === k)!.to === d.prize ? '#ef4444' : '#d1d5db')) : d.colors
   items.push(...drawTangle(placed, d.kind, colors))
 
-  const slot = f.across / n, away = f.mark / 2 + 3, wide = f.sideways ? f.mark : slot * 0.92
+  const slot = f.spots ? f.mark * 1.1 : f.across / n, away = f.mark / 2 + AWAY, wide = f.sideways ? f.mark : slot * 0.92
   // names are all as big as the longest one allows
   const nameSize = (room: number, names: Mark[]) => Math.min(...names.map((m) => (typeof m === 'string' && m.length > 2 ? room / (m.length * 0.6) : Infinity)))
   const size = Math.min(f.mark * 0.45, nameSize(wide, [...d.starts, ...d.ends]))
@@ -87,7 +103,7 @@ export function layout(d: Design, t: Tangle, solution: boolean): Sheet {
     const k = Math.min(w / m.w, h / m.h)
     items.push({ t: 'image', url: m.url, x: at.x - (m.w * k) / 2, y: at.y - (m.h * k) / 2, w: m.w * k, h: m.h * k, opacity: 1 })
   }
-  const at = (k: number, end: boolean) => put({ x: (k + 0.5) * slot, y: end ? f.along + away : -away })
+  const at = (k: number, end: boolean) => put(f.spots ? f.spots[end ? n + k : k] : { x: (k + 0.5) * slot, y: end ? f.along + away : -away })
   d.starts.forEach((m, k) => show(m, at(k, false)))
   d.ends.forEach((m, k) => {
     show(m, at(k, true))

@@ -1,12 +1,13 @@
-import { useDeferredValue, useMemo, useState } from 'react'
+import { useDeferredValue, useMemo, useRef, useState } from 'react'
 import { LANGS, useI18n, type Key, type Lang } from './i18n'
 import { COLORS, drawTangle, KINDS, PALETTE, type Kind } from './lib/draw'
+import { arrange, MOST } from './lib/drawn'
 import { exportPdf, exportPng, exportSvg } from './lib/export'
 import { fromFile, fromText, trim, type Picture } from './lib/images'
 import { DUDS, pieces, PRIZES, THEMES } from './lib/marks'
 import { rng } from './lib/random'
 import { frameFor, gridFor, layout, PAPERS, toSvg, type Design, type Mark, type Page, type Paper } from './lib/sheet'
-import { clearPlan, tangle, THICKEST } from './lib/tangle'
+import { clearPlan, tangle, THICKEST, type Pt } from './lib/tangle'
 import { track } from './lib/track'
 
 type Step = 'rope' | 'level' | 'ends' | 'print'
@@ -55,8 +56,13 @@ export default function App() {
   const [kind, setKind] = useState<Kind>('rope')
   const [colors, setColors] = useState<Colors>('same')
   const [color, setColor] = useState(COLORS.rope)
-  const [thick, setThick] = useState(0.27)
+  const [thick, setThick] = useState(0.3)
   const [level, setLevel] = useState(LEVELS.medium)
+  const [tightness, setTightness] = useState({ auto: 0.8, hand: 0 })
+  const [way, setWay] = useState<'auto' | 'hand'>('auto')
+  // what was drawn after each stroke, to be able to go back
+  const [drawn, setDrawn] = useState<Pt[][][]>([[]])
+  const [stroke, setStroke] = useState<Pt[]>([])
   const [seed, setSeed] = useState(1)
   const [mode, setMode] = useState<Mode>('pairs')
   const [text, setText] = useState<Record<Side, string>>({ start: THEMES[0][0], goal: THEMES[0][1] })
@@ -73,33 +79,59 @@ export default function App() {
 
   // ---------- from the settings to the sheet ----------
   // big tangles take a moment, so the controls do not wait for them
-  const { cols, rows } = gridFor(page, level.n, level.tangled)
-  const wanted = useMemo(() => ({ n: level.n, cols, rows, coils: level.coils, wavy: settled(kind), seed }), [level.n, level.coils, cols, rows, kind, seed])
-  const set = useDeferredValue(wanted)
-  const plan = useMemo(() => clearPlan(set.n, set.cols, set.rows, set.coils, set.wavy, set.seed), [set])
-  const { n } = plan
+  const lines = drawn[drawn.length - 1], tight = tightness[way]
   const withAnswers = mode === 'labels' && answers
-  const frame = useMemo(() => frameFor(page, n, markSize, withAnswers), [page, n, markSize, withAnswers])
-  const ropes = useMemo(() => tangle(plan, frame.across, frame.along, thick, set.wavy, set.seed), [plan, frame.across, frame.along, thick, set])
+  // straight pipes leave no room for thicker corkscrews
+  const thickest = kind === 'pipe' && way === 'auto' ? 0.3 : THICKEST
+  const wanted = useMemo(() => {
+    const n = way === 'hand' ? lines.length : level.n
+    return { n, page, text, ...gridFor(page, n, level.tangled, tight), coils: level.coils, thick: Math.min(thick, thickest), tight, wavy: settled(kind), seed, lines: way === 'hand' ? lines : null, frame: frameFor(page, Math.max(1, n), markSize, withAnswers) }
+  }, [way, lines, level, page, text, tight, thick, thickest, kind, seed, markSize, withAnswers])
+  const set = useDeferredValue(wanted)
+  const { n, cols, rows, coils, wavy, frame } = set, { across, along } = frame
+  // titles and margins do not change the puzzle, nor does thickness up to 0.3
+  const firm = Math.max(0.3, set.thick)
+  const plan = useMemo(() => (set.lines ? null : clearPlan({ n, cols, rows, coils, wavy, thick: firm, tight: set.tight, seed: set.seed })), [set.lines, n, cols, rows, coils, wavy, firm, set.tight, set.seed])
+  const ropes = useMemo(() => (plan ? tangle(plan.plan, across, along, set.thick, wavy, set.seed, plan.tight) : arrange(set.lines ?? [], across, along, set.thick, set.tight, set.seed)), [plan, across, along, wavy, set.lines, set.thick, set.tight, set.seed])
 
   const design = useMemo((): Design => {
     const numbers = Array.from({ length: n }, (_, k) => String(k + 1))
     // what is missing is taken from the first set
     const list = (side: Side): Mark[] => {
-      const mine = [...own[side], ...pieces(text[side]).map(mark)]
+      const mine = [...own[side], ...pieces(set.text[side]).map(mark)]
       return [...mine, ...pieces(THEMES[0][side === 'start' ? 0 : 1]).map(mark).filter((p) => !mine.includes(p))].slice(0, n)
     }
     const place = Math.floor(rng(set.seed * 31 + n)() * n)
     return {
-      kind, page, frame, answers: withAnswers,
-      colors: numbers.map((_, k) => (colors === 'blank' ? null : colors === 'each' ? PALETTE[k] : color)),
+      kind, page: set.page, frame, answers: withAnswers,
+      // the ones drawn by hand keep their colour when others come between them
+      colors: numbers.map((_, k) => (colors === 'blank' ? null : colors === 'each' ? PALETTE[!plan ? ropes.strands.findIndex((r) => r.from === k) : k] : color)),
       starts: mode === 'labels' || (mode === 'prize' && numbered) ? numbers : list('start'),
       ends: mode === 'labels' ? numbers.map((_, k) => String.fromCharCode(65 + k)) : mode === 'prize' ? numbers.map((_, k) => (k === place ? prize : dud)) : list('goal'),
       prize: mode === 'prize' ? place : null,
     }
-  }, [n, own, text, set, kind, page, frame, withAnswers, colors, color, mode, numbered, prize, dud])
+  }, [n, own, set.text, set.seed, plan, ropes, kind, set.page, frame, withAnswers, colors, color, mode, numbered, prize, dud])
   const sheet = useMemo(() => layout(design, ropes, solved), [design, ropes, solved])
   const svg = useMemo(() => toSvg(sheet), [sheet])
+
+  // ---------- drawing by hand ----------
+  const paper = useRef<HTMLDivElement>(null)
+  const drawing = way === 'hand' && step === 'level' && !solved
+  const point = (e: React.PointerEvent): Pt => {
+    const box = paper.current!.getBoundingClientRect()
+    return { x: ((e.clientX - box.left) / box.width) * sheet.w, y: ((e.clientY - box.top) / box.height) * sheet.h }
+  }
+  /** From the paper to the room of the ropes, where both sides go from 0 to 1. */
+  const inside = (p: Pt): Pt => {
+    const [x, y] = frame.sideways ? [p.y - frame.y, p.x - frame.x] : [p.x - frame.x, p.y - frame.y], fit = (v: number) => Math.max(0, Math.min(1, v))
+    return { x: fit(x / frame.across), y: fit(y / frame.along) }
+  }
+  const lift = () => {
+    const long = stroke.slice(1).reduce((s, p, i) => s + Math.hypot(p.x - stroke[i].x, p.y - stroke[i].y), 0)
+    // the new one goes over the others as they are seen now, not as they were drawn
+    if (long > 15 && lines.length < MOST) setDrawn([...drawn, [...ropes.strands.map((r) => r.pts.map((p) => ({ x: p.x / ropes.w, y: p.y / ropes.h }))), stroke.map(inside)]])
+    setStroke([])
+  }
 
   // ---------- changes ----------
   const go = (s: Step) => { setStep(s); scrollTo(0, 0) }
@@ -174,11 +206,25 @@ export default function App() {
 
           {step === 'level' && (
             <>
-              <Seg label={t('level')} value={current} options={(Object.keys(LEVELS) as Level[]).map((k) => [k, t(k)])} onChange={(k) => setLevel(LEVELS[k])} />
-              <Slider label={t('count')} value={level.n} min={2} max={10} step={1} show={String(level.n)} onChange={(v) => setLevel({ ...level, n: v })} />
-              <Slider label={t('tangled')} value={level.tangled} min={1} max={5} step={0.5} onChange={(tangled) => setLevel({ ...level, tangled })} />
-              <Slider label={t('coils')} value={level.coils} min={0} max={8} step={1} show={String(level.coils)} onChange={(coils) => setLevel({ ...level, coils })} />
-              <Slider label={t('thick')} value={thick} min={0.14} max={THICKEST} step={0.01} onChange={setThick} />
+              <Seg label={t('how')} value={way} options={[['auto', t('auto')], ['hand', t('hand')]]} onChange={(v) => { setWay(v); setSolved(false) }} />
+              {way === 'hand' ? (
+                <>
+                  <p className="hint">{t(lines.length < MOST ? 'handHint' : 'handFull')}</p>
+                  <div className="btns">
+                    <button disabled={drawn.length < 2} onClick={() => setDrawn(drawn.slice(0, -1))}>{t('undo')}</button>
+                    <button disabled={!lines.length} onClick={() => setDrawn([...drawn, []])}>{t('clear')}</button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <Seg label={t('level')} value={current} options={(Object.keys(LEVELS) as Level[]).map((k) => [k, t(k)])} onChange={(k) => setLevel(LEVELS[k])} />
+                  <Slider label={t('count')} value={level.n} min={2} max={10} step={1} show={String(level.n)} onChange={(v) => setLevel({ ...level, n: v })} />
+                  <Slider label={t('tangled')} value={level.tangled} min={1} max={5} step={0.5} onChange={(tangled) => setLevel({ ...level, tangled })} />
+                  <Slider label={t('coils')} value={level.coils} min={0} max={8} step={1} show={String(level.coils)} onChange={(coils) => setLevel({ ...level, coils })} />
+                </>
+              )}
+              <Slider label={t('tight')} value={tight} min={0} max={1} step={0.05} show={`${Math.round(tight * 100)} %`} onChange={(v) => setTightness({ ...tightness, [way]: v })} />
+              <Slider label={t('thick')} value={Math.min(thick, thickest)} min={0.14} max={thickest} step={0.01} onChange={setThick} />
               <p className={ropes.width < 1.8 ? 'err' : 'hint'}>{t('thickMm', { mm: ropes.width.toLocaleString(lang, { maximumFractionDigits: 1 }) })}{ropes.width < 1.8 && ` ${t('thin')}`}</p>
             </>
           )}
@@ -245,11 +291,20 @@ export default function App() {
 
         <main className="work">
           <div className="bar">
-            <button onClick={() => setSeed((s) => s + 1)}>↻ {t('again')}</button>
+            <button onClick={() => setSeed((s) => s + 1)}>↻ {t(way === 'hand' ? 'overs' : 'again')}</button>
             <label className="check"><input type="checkbox" checked={solved} onChange={(e) => setSolved(e.target.checked)} />{t('showSolution')}</label>
           </div>
-          <div className={set === wanted ? 'paper' : 'paper waiting'} style={{ aspectRatio: `${sheet.w} / ${sheet.h}`, '--ratio': sheet.w / sheet.h } as React.CSSProperties}>
+          <div ref={paper} className={set === wanted ? 'paper' : 'paper waiting'} style={{ aspectRatio: `${sheet.w} / ${sheet.h}`, '--ratio': sheet.w / sheet.h } as React.CSSProperties}>
             <div className="ink" dangerouslySetInnerHTML={{ __html: svg }} />
+            {way === 'hand' && !lines.length && !stroke.length && <p className="empty">{t('drawHere')}</p>}
+            {drawing && (
+              <svg className="pad" viewBox={`0 0 ${sheet.w} ${sheet.h}`}
+                onPointerDown={(e) => { if (!e.isPrimary || lines.length >= MOST) return; e.currentTarget.setPointerCapture(e.pointerId); setStroke([point(e)]) }}
+                onPointerMove={(e) => { if (stroke.length && e.isPrimary) setStroke([...stroke, point(e)]) }}
+                onPointerUp={lift} onPointerCancel={() => setStroke([])}>
+                {stroke.length > 0 && <polyline points={stroke.map((p) => `${p.x},${p.y}`).join(' ')} stroke={colors === 'each' ? PALETTE[lines.length] : color} />}
+              </svg>
+            )}
           </div>
         </main>
       </div>

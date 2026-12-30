@@ -12,10 +12,10 @@ export type Tangle = { w: number; h: number; width: number; strands: Strand[]; c
 
 const SAMPLES = 12 // per step of the plan
 
-const lerp = (a: Pt, b: Pt, t: number): Pt => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t })
+export const lerp = (a: Pt, b: Pt, t: number): Pt => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t })
 
 /** Uniform cubic B-spline: it cuts corners, and is exactly straight where three points are in line, as at crossings. */
-function spline(c: Pt[], k: number, t: number): Pt {
+export function spline(c: Pt[], k: number, t: number): Pt {
   const u = 1 - t, a = (u * u * u) / 6, b = (3 * t * t * t - 6 * t * t + 4) / 6, d = (3 * u * u * u - 6 * u * u + 4) / 6, e = (t * t * t) / 6
   return { x: a * c[k - 1].x + b * c[k].x + d * c[k + 1].x + e * c[k + 2].x, y: a * c[k - 1].y + b * c[k].y + d * c[k + 1].y + e * c[k + 2].y }
 }
@@ -27,65 +27,116 @@ function waves(rand: () => number, size: number) {
   return (p: Pt): Pt => ({ x: p.x + size * sum(p, list.slice(0, 3)), y: p.y + size * sum(p, list.slice(3)) })
 }
 
+type Box = { x0: number; y0: number; x1: number; y1: number }
+
+/** The biggest empty circles, wider than `room`, that do not overlap much. */
+function gaps(ropes: Pt[][], box: Box, room: number) {
+  const size = 1.5, cells = new Map<number, Pt[]>(), found: { x: number; y: number; r: number }[] = []
+  for (const c of ropes.flatMap((r) => r.flatMap((p, i) => (i + 1 < r.length ? [p, lerp(p, r[i + 1], 0.5)] : [p])))) {
+    const key = Math.floor(c.x / size) * 1000 + Math.floor(c.y / size), list = cells.get(key)
+    if (list) list.push(c); else cells.set(key, [c])
+  }
+  for (let x = box.x0; x <= box.x1; x += 0.25) for (let y = box.y0; y <= box.y1; y += 0.25) {
+    // the edge of the page is like a rope a bit further out
+    let r = Math.min(x - box.x0, box.x1 - x, y - box.y0, box.y1 - y) + 0.5
+    const i = Math.floor(x / size), j = Math.floor(y / size)
+    for (let a = i - 2; a <= i + 2 && r > room; a++) for (let b = j - 2; b <= j + 2; b++) for (const c of cells.get(a * 1000 + b) ?? []) r = Math.min(r, Math.hypot(c.x - x, c.y - y))
+    if (r > room) found.push({ x, y, r })
+  }
+  found.sort((a, b) => b.r - a.r)
+  return found.reduce<typeof found>((list, g) => (list.some((o) => Math.hypot(o.x - g.x, o.y - g.y) < o.r) ? list : [...list, g]), [])
+}
+
 /**
  * Lets the ropes settle: they straighten up and push each other away until the grid is gone, without
  * ever leaving a crossing. `ropes` are changed; `fixed` points at both ends of each one stay.
+ * With `tight`, from 0 to 1, they come closer to each other and get longer to fill the empty places.
+ * `eye` is the least radius of a loop.
  */
-function settle(ropes: Pt[][], fixed: number, crossings: [Pt, Pt][], coiled: Set<Pt>, box: { x0: number; y0: number; x1: number; y1: number }, times: number) {
-  type Dot = { p: Pt; q: Pt; rope: number; i: number } // a point, or the middle of two
-  const near = new Map<Pt, Set<Pt>>() // points of the same crossing, which are meant to be close
-  const beside = (r: Pt[], i: number) => [r[i - 1], r[i], r[i + 1]].filter(Boolean)
-  const place = new Map<Pt, [Pt[], number]>()
-  ropes.forEach((r) => r.forEach((p, i) => place.set(p, [r, i])))
-  const arms: [Pt, Pt, Pt, Pt][] = [], eyes: Pt[][] = []
-  for (const [a, b] of crossings) {
-    const [ra, i] = place.get(a)!, [rb, j] = place.get(b)!, all = [...beside(ra, i), ...beside(rb, j)]
-    for (const p of all) near.set(p, new Set([...(near.get(p) ?? []), ...all]))
-    arms.push([ra[i - 1], ra[i + 1], rb[j - 1], rb[j + 1]])
-    if (ra === rb && Math.abs(i - j) < 9) eyes.push(ra.slice(Math.min(i, j), Math.max(i, j)))
-  }
-  const push = new Map<Pt, Pt>()
-  const add = (p: Pt, x: number, y: number) => { const f = push.get(p); if (f) { f.x += x; f.y += y } else push.set(p, { x, y }) }
-  const apart = (a: Dot, b: Dot, least: number, k: number) => {
-    const ax = (a.p.x + a.q.x) / 2, ay = (a.p.y + a.q.y) / 2, bx = (b.p.x + b.q.x) / 2, by = (b.p.y + b.q.y) / 2
-    const d = Math.hypot(ax - bx, ay - by) || 1e-6, f = d < least ? (k * (least - d)) / d / 2 : 0
-    if (f) for (const p of [a.p, a.q]) add(p, (f * (ax - bx)) / 2, (f * (ay - by)) / 2)
-    if (f) for (const p of [b.p, b.q]) add(p, (-f * (ax - bx)) / 2, (-f * (ay - by)) / 2)
-  }
-  const dots: Dot[] = ropes.flatMap((r, rope) => r.flatMap((p, i) => (i + 1 < r.length ? [{ p, q: p, rope, i }, { p, q: r[i + 1], rope, i: i + 0.5 }] : [{ p, q: p, rope, i }])))
-  for (let n = 0; n < times; n++) {
-    push.clear()
-    for (const r of ropes) for (let i = 1; i < r.length; i++) {
-      const a = r[i - 1], b = r[i], c = r[i + 1], d = Math.hypot(b.x - a.x, b.y - a.y) || 1e-6, wrong = d > 1.2 ? d - 1.2 : d < 0.75 ? d - 0.75 : 0
-      if (wrong) { const x = ((b.x - a.x) / d) * wrong * 0.2, y = ((b.y - a.y) / d) * wrong * 0.2; add(a, x, y); add(b, -x, -y) }
-      if (!c) continue
-      const k = coiled.has(b) ? 0.3 : 0.16, x = ((a.x + c.x) / 2 - b.x) * k, y = ((a.y + c.y) / 2 - b.y) * k
-      add(b, x, y); add(a, -x / 2, -y / 2); add(c, -x / 2, -y / 2)
+export function settle(ropes: Pt[][], fixed: number, crossings: [Pt, Pt][], coiled: Set<Pt>, box: Box, times: number, tight: number, thick: number, eye = 0.85) {
+  const least = 0.95 - tight * (0.95 - Math.max(0.7, thick * 2.1)), room = least + 0.2 - 0.15 * tight, broad = 1.12 * Math.max(1, thick / 0.3)
+  for (let n = 0; n < times; n += 8) {
+    // where they were stretched, they get another point
+    if (n) for (const r of ropes) for (let i = r.length - fixed; i >= fixed; i--) {
+      const a = r[i - 1], b = r[i]
+      if (Math.hypot(b.x - a.x, b.y - a.y) > 1.15 && !(coiled.has(a) && coiled.has(b))) r.splice(i, 0, lerp(a, b, 0.5))
     }
-    const cells = new Map<number, Dot[]>()
-    for (const d of dots) {
-      const x = Math.floor((d.p.x + d.q.x) / 2 / 1.2), y = Math.floor((d.p.y + d.q.y) / 2 / 1.2)
-      for (let i = x - 1; i <= x + 1; i++) for (let j = y - 1; j <= y + 1; j++) for (const o of cells.get(i * 1000 + j) ?? []) {
-        if (o.rope === d.rope && Math.abs(o.i - d.i) < 2.4) continue
-        if (near.get(d.p)?.has(o.p) || near.get(d.p)?.has(o.q) || near.get(d.q)?.has(o.p) || near.get(d.q)?.has(o.q)) continue
-        apart(d, o, coiled.has(d.p) || coiled.has(o.p) ? 1.12 : 0.95, 0.5)
+    // the rope closest to each empty place reaches into the middle of it
+    if (tight && n < times * 0.75) for (const g of gaps(ropes, box, room)) {
+      let best = { d: 9, r: ropes[0], i: 0 }
+      for (const r of ropes) for (let i = fixed; i <= r.length - fixed; i++) {
+        const a = r[i - 1], b = r[i], d = Math.hypot((a.x + b.x) / 2 - g.x, (a.y + b.y) / 2 - g.y)
+        if (d < best.d && !(coiled.has(a) && coiled.has(b))) best = { d, r, i }
       }
-      const list = cells.get(x * 1000 + y)
-      if (list) list.push(d); else cells.set(x * 1000 + y, [d])
+      const { r, i } = best, a = r[i - 1], b = r[i], l = least / 2 / (Math.hypot(a.x - b.x, a.y - b.y) || 1), x = (a.x - b.x) * l, y = (a.y - b.y) * l
+      if (best.d < g.r + 0.6) r.splice(i, 0, lerp(a, { x: g.x + x, y: g.y + y }, 0.5), { x: g.x + x, y: g.y + y }, { x: g.x - x, y: g.y - y }, lerp({ x: g.x - x, y: g.y - y }, b, 0.5))
     }
-    // the four arms of a crossing spread, so that it stays close to a right angle
-    for (const [a, b, c, d] of arms) for (const [p, q] of [[a, c], [a, d], [b, c], [b, d]]) apart({ p, q: p, rope: 0, i: 0 }, { p: q, q, rope: 0, i: 0 }, 1.3, 0.35)
-    // small loops stay open
-    for (const eye of eyes) {
-      const x = eye.reduce((s, p) => s + p.x, 0) / eye.length, y = eye.reduce((s, p) => s + p.y, 0) / eye.length
-      for (const p of eye) { const d = Math.hypot(p.x - x, p.y - y) || 1e-6, f = (Math.max(0, 0.85 - d) * 0.5) / d; add(p, (p.x - x) * f, (p.y - y) * f) }
+    relax(Math.min(8, times - n))
+  }
+
+  /** A few steps with the points there are now, in plain arrays because this is where the time goes. */
+  function relax(steps: number) {
+    const all = ropes.flat(), id = new Map(all.map((p, i) => [p, i])), N = all.length
+    const X = Float64Array.from(all, (p) => p.x), Y = Float64Array.from(all, (p) => p.y), fx = new Float64Array(N), fy = new Float64Array(N)
+    const coil = Uint8Array.from(all, (p) => +coiled.has(p)), still = new Uint8Array(N), rope = new Int32Array(N)
+    const starts = ropes.map((_, k) => ropes.slice(0, k).reduce((s, r) => s + r.length, 0))
+    ropes.forEach((r, k) => r.forEach((_, i) => { rope[starts[k] + i] = k; still[starts[k] + i] = +(i < fixed || i >= r.length - fixed) }))
+    // crossings each point is part of or next to, as those points are meant to be close
+    const part: number[][] = all.map(() => []), arms: number[][] = [], eyes: [number, number][] = [], pairs = crossings.map(([a, b]) => [id.get(a)!, id.get(b)!])
+    pairs.forEach(([a, b], c) => {
+      for (const p of [a - 1, a, a + 1, b - 1, b, b + 1]) part[p].push(c)
+      arms.push([a - 1, a + 1, b - 1, b + 1])
+      if (rope[a] === rope[b] && Math.abs(a - b) < 9) eyes.push([Math.min(a, b), Math.max(a, b)])
+    })
+    // the points and the middles between them
+    const P: number[] = [], Q: number[] = []
+    for (let i = 0; i < N; i++) { P.push(i); Q.push(i); if (i + 1 < N && rope[i] === rope[i + 1]) { P.push(i); Q.push(i + 1) } }
+    const M = P.length, U = new Float64Array(M), V = new Float64Array(M), next = new Int32Array(M), of = P.map((p, d) => (Q[d] === p ? part[p] : [...part[p], ...part[Q[d]]]))
+    const x0 = box.x0 - 3, y0 = box.y0 - 3, wide = Math.ceil((box.x1 - x0 + 3) / broad), high = Math.ceil((box.y1 - y0 + 3) / broad), head = new Int32Array(wide * high)
+    const add = (i: number, x: number, y: number) => { fx[i] += x; fy[i] += y }
+    for (let step = 0; step < steps; step++) {
+      fx.fill(0); fy.fill(0)
+      for (let i = 0; i + 1 < N; i++) if (rope[i] === rope[i + 1]) {
+        const a = i, b = i + 1, dx = X[b] - X[a], dy = Y[b] - Y[a], d = Math.hypot(dx, dy) || 1e-6, wrong = d > 1.2 ? d - 1.2 : d < 0.75 ? d - 0.75 : 0
+        if (wrong) { const f = (wrong * 0.2) / d; add(a, dx * f, dy * f); add(b, -dx * f, -dy * f) }
+        const c = i + 2
+        if (c >= N || rope[c] !== rope[i]) continue
+        const k = coil[b] ? 0.3 : 0.16, x = ((X[a] + X[c]) / 2 - X[b]) * k, y = ((Y[a] + Y[c]) / 2 - Y[b]) * k
+        add(b, x, y); add(a, -x / 2, -y / 2); add(c, -x / 2, -y / 2)
+        // no sharp turns
+        const ex = X[c] - X[a], ey = Y[c] - Y[a], open = Math.hypot(ex, ey) || 1e-6
+        if (open < 1.25) { const f = ((1.25 - open) * 0.3) / open; add(c, ex * f, ey * f); add(a, -ex * f, -ey * f) }
+      }
+      head.fill(-1)
+      for (let d = 0; d < M; d++) {
+        const p = P[d], q = Q[d], u = (X[p] + X[q]) / 2, v = (Y[p] + Y[q]) / 2, i = Math.floor((u - x0) / broad), j = Math.floor((v - y0) / broad)
+        U[d] = u; V[d] = v
+        for (let a = i - 1; a <= i + 1; a++) for (let b = j - 1; b <= j + 1; b++) for (let o = head[b * wide + a]; o >= 0; o = next[o]) {
+          const dx = u - U[o], dy = v - V[o], l = Math.hypot(dx, dy) || 1e-6, far = coil[p] || coil[P[o]] ? broad : least
+          if (l >= far || (d - o < 5 && rope[p] === rope[P[o]]) || of[d].some((c) => of[o].includes(c))) continue
+          const f = (0.25 * (far - l)) / l / 2
+          add(p, f * dx, f * dy); add(q, f * dx, f * dy); add(P[o], -f * dx, -f * dy); add(Q[o], -f * dx, -f * dy)
+        }
+        next[d] = head[j * wide + i]; head[j * wide + i] = d
+      }
+      // the four arms of a crossing spread, so that it stays close to a right angle
+      for (const [a, b, c, d] of arms) for (const [p, q] of [[a, c], [a, d], [b, c], [b, d]]) {
+        const dx = X[p] - X[q], dy = Y[p] - Y[q], l = Math.hypot(dx, dy) || 1e-6
+        if (l < 1.3) { const f = (0.175 * (1.3 - l)) / l; add(p, f * dx, f * dy); add(q, -f * dx, -f * dy) }
+      }
+      // small loops stay open
+      for (const [a, b] of eyes) {
+        let x = 0, y = 0
+        for (let i = a; i < b; i++) { x += X[i] / (b - a); y += Y[i] / (b - a) }
+        for (let i = a; i < b; i++) { const d = Math.hypot(X[i] - x, Y[i] - y) || 1e-6, f = (Math.max(0, eye - d) * 0.5) / d; add(i, (X[i] - x) * f, (Y[i] - y) * f) }
+      }
+      for (let i = 0; i < N; i++) if (!still[i]) {
+        const k = Math.min(1, 0.12 / (Math.hypot(fx[i], fy[i]) || 1))
+        X[i] = Math.max(box.x0, Math.min(box.x1, X[i] + fx[i] * k)); Y[i] = Math.max(box.y0, Math.min(box.y1, Y[i] + fy[i] * k))
+      }
+      for (const [a, b] of pairs) { X[a] = X[b] = (X[a] + X[b]) / 2; Y[a] = Y[b] = (Y[a] + Y[b]) / 2 }
     }
-    const still = new Set(ropes.flatMap((r) => [...r.slice(0, fixed), ...r.slice(-fixed)]))
-    for (const [p, f] of push) if (!still.has(p)) {
-      const k = Math.min(1, 0.12 / (Math.hypot(f.x, f.y) || 1))
-      p.x = Math.max(box.x0, Math.min(box.x1, p.x + f.x * k)); p.y = Math.max(box.y0, Math.min(box.y1, p.y + f.y * k))
-    }
-    for (const [a, b] of crossings) { a.x = b.x = (a.x + b.x) / 2; a.y = b.y = (a.y + b.y) / 2 }
+    all.forEach((p, i) => { p.x = X[i]; p.y = Y[i] })
   }
 }
 
@@ -97,7 +148,7 @@ export function along(r: Strand, s: number) {
   return { p: lerp(r.pts[lo], r.pts[hi], t), d: { x: d.x / n, y: d.y / n }, lo }
 }
 
-function strand(from: number, to: number, raw: { p: Pt; front: number }[]): Strand {
+export function strand(from: number, to: number, raw: { p: Pt; front: number }[]): Strand {
   const pts = raw.map((q) => q.p), s = [0]
   for (let i = 1; i < pts.length; i++) s.push(s[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y))
   const dir = pts.map((_, i) => { const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)], n = Math.hypot(b.x - a.x, b.y - a.y) || 1; return { x: (b.x - a.x) / n, y: (b.y - a.y) / n } })
@@ -105,7 +156,7 @@ function strand(from: number, to: number, raw: { p: Pt; front: number }[]): Stra
 }
 
 /** Where the ropes cut each other or themselves. */
-function cuts(strands: Strand[], cell: number) {
+export function cuts(strands: Strand[], cell: number) {
   const found: { a: Pass; b: Pass; at: Pt; angle: number; fa: number; fb: number }[] = []
   const seen = new Map<number, [number, number][]>()
   strands.forEach((r, k) => {
@@ -139,10 +190,11 @@ function cuts(strands: Strand[], cell: number) {
  * @param thick rope thickness, as a part of the distance between ropes
  * @param wavy how long the ropes are left to settle; 0 keeps the straight lines of the grid, as in pipes
  */
-export function tangle(p: Plan, w: number, h: number, thick: number, wavy: number, seed: number): Tangle {
+export function tangle(p: Plan, w: number, h: number, thick: number, wavy: number, seed: number, tight = 0): Tangle {
   const rand = rng(seed * 7919 + 13)
   // everything is worked out in steps of the plan and stretched at the end, so that the puzzle stays the same on any page
   const W = p.cols + 0.8, H = p.rows + 1.8, kx = w / W, ky = h / H, lead = 0.9
+  const big = Math.max(1, thick / 0.3)
   const bend = waves(rand, wavy ? 0.2 : 0)
   const slot = (k: number) => ((k + 0.5) / p.n) * W
 
@@ -154,6 +206,8 @@ export function tangle(p: Plan, w: number, h: number, thick: number, wavy: numbe
       { x: b, y: H - q }, { x: b, y: H }, { x: b, y: H + q },
     ]
   })
+  // corkscrews are known by the points where they begin and end, as ropes may get more points on the way
+  const spans = p.ways.map((way, k) => way.coils.map((c) => [controls[k][c.a + 3], controls[k][c.b + 3]]))
   if (wavy) {
     const met = new Map<string, Pt>(), crossed: [Pt, Pt][] = [], coiled = new Set<Pt>()
     p.ways.forEach((way, k) => {
@@ -165,7 +219,7 @@ export function tangle(p: Plan, w: number, h: number, thick: number, wavy: numbe
       })
       for (const { a, b } of way.coils) for (let n = a; n <= b; n++) coiled.add(controls[k][n + 3])
     })
-    settle(controls, 3, crossed, coiled, { x0: 0.3, y0: lead * 0.7, x1: W - 0.3, y1: H - lead * 0.7 }, wavy)
+    settle(controls, 3, crossed, coiled, { x0: 0.3, y0: lead * 0.7, x1: W - 0.3, y1: H - lead * 0.7 }, wavy * (1 + 1.7 * tight), tight, thick)
   }
 
   const coils: Tangle['coils'] = []
@@ -177,13 +231,14 @@ export function tangle(p: Plan, w: number, h: number, thick: number, wavy: numbe
     // points are never on the corners of the plan, where crossings are, so that each one is found just once
     const plain = (from: number, to: number) => { for (let i = Math.ceil(from * SAMPLES - 0.5); (i + 0.5) / SAMPLES < to; i++) raw.push({ p: centre((i + 0.5) / SAMPLES), front: 0 }) }
     let at = 0
-    for (const coil of way.coils) {
+    for (const [n, coil] of way.coils.entries()) {
+      const [first, last] = spans[which][n].map((q) => control.indexOf(q) - 1)
       // as many turns as fit, in the middle of the run
-      const a0 = coil.a + 2 + 0.3, b0 = coil.b + 2 - 0.3, len = Math.hypot(centre(b0).x - centre(a0).x, centre(b0).y - centre(a0).y), pitch = Math.max(0.95, thick * 3.1)
+      const a0 = first + 0.3, b0 = last - 0.3, len = Math.hypot(centre(b0).x - centre(a0).x, centre(b0).y - centre(a0).y), pitch = Math.max(0.95, thick * 3.1)
       const turns = Math.max(1, Math.floor(len / pitch)), half = ((b0 - a0) / 2) * Math.min(1, (turns * pitch * (turns === 1 ? 0.8 : turns === 2 ? 1.15 : 1)) / len), from = (a0 + b0) / 2 - half, to = (a0 + b0) / 2 + half
       plain(at, from)
       const steps = turns * 32, side = rand() < 0.5 ? -1 : 1, middle = centre((a0 + b0) / 2)
-      const r = Math.min(0.42, turns === 1 ? 1 : half / turns)
+      const r = Math.min(0.42 * big, turns === 1 ? 1 : half / turns)
       for (let k = 0; k <= steps; k++) {
         const t = k / steps, c = centre(from + (to - from) * t), a = centre(from + (to - from) * t - 0.05), e = centre(from + (to - from) * t + 0.05), n = Math.hypot(e.x - a.x, e.y - a.y)
         const d = { x: (e.x - a.x) / n, y: (e.y - a.y) / n }, turn = t * turns * 2 * Math.PI
@@ -200,13 +255,15 @@ export function tangle(p: Plan, w: number, h: number, thick: number, wavy: numbe
     return strand(way.from, way.to, raw.map(({ p, front }) => ({ p: { x: p.x * kx, y: p.y * ky }, front })))
   })
 
-  const unit = Math.min(kx, ky), width = unit * thick
-  const crossings = cuts(strands, unit / 3).map(({ a, b, at, angle, fa, fb }): Crossing => {
-    const first = a.strand === b.strand && fa && fb ? fa > fb : rand() < 0.5
-    return { over: first ? a : b, under: first ? b : a, at, angle }
-  })
-  return { w, h, width, strands, crossings, coils }
+  const unit = Math.min(kx, ky)
+  return { w, h, width: unit * thick, strands, crossings: weave(strands, unit, rand), coils }
 }
+
+/** Finds the crossings and chooses which rope goes over at each one. */
+export const weave = (strands: Strand[], unit: number, rand: () => number) => cuts(strands, unit / 3).map(({ a, b, at, angle, fa, fb }): Crossing => {
+  const first = a.strand === b.strand && fa && fb ? fa > fb : rand() < 0.5
+  return { over: first ? a : b, under: first ? b : a, at, angle }
+})
 
 /** How much of a rope is drawn again on each side of a crossing for it to cover the other one. */
 export const cover = (width: number, angle: number) => (width / 2) * ((1 + Math.cos(angle)) / Math.sin(angle)) + width * 0.12
@@ -234,18 +291,26 @@ export function doubts(t: Tangle, strict = 1): Pt[] {
   return out
 }
 
-export const THICKEST = 0.3
+export const THICKEST = 0.42
 
-/** A plan whose ropes can be told apart everywhere, even with the thickest ones. */
-export function clearPlan(n: number, cols: number, rows: number, coils: number, wavy: number, seed: number): Plan {
-  let best: { plan: Plan; value: number } | null = null
-  for (let i = 0; i < 4; i++) {
-    let p = plan(n, cols, rows, 0.18, coils, seed * 1009 + i), bad: Pt[] = []
+export type Settings = { n: number; cols: number; rows: number; coils: number; thick: number; tight: number; wavy: number; seed: number }
+
+/**
+ * A plan whose ropes can be told apart everywhere. `tight` goes from 0, with free space, to 1, with the page full;
+ * it may come out lower if the ropes were too close.
+ */
+export function clearPlan({ n, cols, rows, coils, tight, wavy, seed, ...s }: Settings): { plan: Plan; tight: number } {
+  // up to the usual thickness, changing it does not change the puzzle
+  const thick = Math.max(0.3, s.thick)
+  let best: { plan: Plan; tight: number; value: number } | null = null
+  for (let i = 0; i < 5; i++) {
+    const near = tight * (1 - i * 0.15)
+    let p = plan(n, cols, rows, 0.2 - 0.15 * tight, coils, seed * 1009 + i), bad: Pt[] = []
     const count = () => p.ways.reduce((s, w) => s + w.coils.length, 0)
     const wanted = count(), turned = new Set<string>()
     for (let round = 0; round < 6; round++) {
-      const t = tangle(p, cols + 0.8, rows + 1.8, THICKEST, wavy, seed)
-      bad = doubts(t, 1.08)
+      const t = tangle(p, cols + 0.8, rows + 1.8, thick, wavy, seed, near)
+      bad = [...doubts(t, 1.08), ...t.strands.flatMap((r) => r.pts.filter((p) => p.x < thick / 2 || p.x > t.w - thick / 2))]
       const guilty = new Set(t.coils.filter((c) => bad.some((q) => Math.hypot(q.x - c.at.x, q.y - c.at.y) < c.r)).map((c) => c.coil))
       if (!guilty.size) break
       // a coil in the way turns to the other side; if that does not help either, it goes
@@ -257,8 +322,8 @@ export function clearPlan(n: number, cols: number, rows: number, coils: number, 
       bad = [{ x: 0, y: 0 }]
     }
     const value = count() - bad.length * 100
-    if (!best || value > best.value) best = { plan: p, value }
+    if (!best || value > best.value) best = { plan: p, tight: near, value }
     if (!bad.length && count() >= wanted * 0.7) break
   }
-  return best!.plan
+  return best!
 }

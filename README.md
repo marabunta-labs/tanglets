@@ -5,7 +5,8 @@
 ## Features
 
 - Ropes, hoses, pipes, snakes, cables and ribbons that pass over and under each other, with corkscrews.
-- From 2 to 10 at once, with the tangle, corkscrews and thickness you choose.
+- From 2 to 10 at once, with the tangle, corkscrews, thickness and tightness you choose.
+- Or draw them yourself, up to 10: each stroke becomes a rope, set among the others with the crossings you drew.
 - Three challenges: each one has its pair, only one gets the prize, or numbers and letters with gaps for the answers.
 - Emojis, names or your own pictures at both ends.
 - All the same colour (hard), each its own (easy), or in white to colour in.
@@ -19,10 +20,11 @@ No backend and no accounts: pictures never leave the browser.
 ## How it works
 
 1. The faces of a grid are painted in two colours and the ropes run along the borders between them, so at every point two ropes either cross or stay apart. A maximum flow finds as many separate ways from top to bottom as ropes, and random swaps make them alike in length and well mixed ([`src/lib/plan.ts`](src/lib/plan.ts)).
-2. The ropes are left to settle like real ones until the grid is gone, corkscrews are added on free stretches, and each crossing gets one rope over the other ([`src/lib/tangle.ts`](src/lib/tangle.ts)).
+2. The ropes are left to settle like real ones until the grid is gone, corkscrews are added on free stretches, and each crossing gets one rope over the other ([`src/lib/tangle.ts`](src/lib/tangle.ts)). The tighter, the closer they may be, and the more the nearest rope reaches into every empty space.
 3. Every puzzle is checked for places where the eye could take the wrong rope, and changed when there is any (`doubts` and `clearPlan` in the same file).
-4. Ropes are drawn once, and again for a short stretch wherever they go over ([`src/lib/draw.ts`](src/lib/draw.ts)).
-5. The sheet is a list of lines, shapes, pictures and texts in millimetres, from which SVG, PNG and PDF are made ([`src/lib/sheet.ts`](src/lib/sheet.ts), [`src/lib/export.ts`](src/lib/export.ts)).
+4. Ropes drawn by hand skip the grid: their ends are spread out evenly, their crossings are found and kept, and they settle in the same way ([`src/lib/drawn.ts`](src/lib/drawn.ts)).
+5. Ropes are drawn once, and again for a short stretch wherever they go over ([`src/lib/draw.ts`](src/lib/draw.ts)).
+6. The sheet is a list of lines, shapes, pictures and texts in millimetres, from which SVG, PNG and PDF are made ([`src/lib/sheet.ts`](src/lib/sheet.ts), [`src/lib/export.ts`](src/lib/export.ts)).
 
 ## Development
 

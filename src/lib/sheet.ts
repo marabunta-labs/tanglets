@@ -33,10 +33,10 @@ export function paperSize(p: Page): [number, number] {
   return p.landscape ? [h, w] : [w, h]
 }
 
-/** Steps of the grid for so many ropes, from 1 (loose) to 5 (very tangled). It does not depend on margins or texts, so they never change the puzzle. */
-export function gridFor(page: Page, n: number, tangled: number) {
+/** Steps of the grid for so many ropes, with `tangled` from 1 to 5 and `tight` from 0 (airy) to 1 (full). It does not depend on margins or texts, so they never change the puzzle. */
+export function gridFor(page: Page, n: number, tangled: number, tight = 0) {
   const [w, h] = paperSize(page), across = Math.min(w, h) - 24, along = Math.max(w, h) - 24 - 44
-  const cols = Math.max(4, Math.round(n + 1 + (tangled - 1) * (1 + n * 0.18)))
+  const cols = Math.max(4, Math.round(n + 1 + (tangled - 1) * (1 + n * 0.18) + tight))
   return { cols, rows: Math.max(3, Math.round((along / across) * (cols + 0.8) - 1.8)) }
 }
 
@@ -67,7 +67,9 @@ export function layout(d: Design, t: Tangle, solution: boolean): Sheet {
   const put = (p: Pt): Pt => (f.sideways ? { x: f.x + p.y, y: f.y + p.x } : { x: f.x + p.x, y: f.y + p.y })
   const turn = (p: Pt): Pt => (f.sideways ? { x: p.y, y: p.x } : p)
   const placed: Tangle = { ...t, strands: t.strands.map((r) => ({ ...r, pts: r.pts.map(put), dir: r.dir.map(turn) })) }
-  const colors = solution ? t.strands.map((_, k) => (d.prize === null ? PALETTE[k % PALETTE.length] : t.strands.find((r) => r.from === k)!.to === d.prize ? '#ef4444' : '#d1d5db')) : d.colors
+  // the solution tells ropes apart by colour, with the same ones if they were different already
+  const apart = d.colors.every((c, k) => c && d.colors.indexOf(c) === k)
+  const colors = solution ? t.strands.map((_, k) => (d.prize === null ? (apart ? d.colors[k] : PALETTE[k % PALETTE.length]) : t.strands.find((r) => r.from === k)!.to === d.prize ? '#ef4444' : '#d1d5db')) : d.colors
   items.push(...drawTangle(placed, d.kind, colors))
 
   const slot = f.across / n, away = f.mark / 2 + 3, wide = f.sideways ? f.mark : slot * 0.92

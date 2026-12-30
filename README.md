@@ -1,0 +1,38 @@
+# Tanglets
+
+**Make printable follow-the-rope puzzles: who gets what?** For children's books, puzzle books or a rainy afternoon.
+
+## Features
+
+- Ropes, hoses, pipes, snakes, cables and ribbons that pass over and under each other, with corkscrews.
+- From 2 to 10 at once, with the tangle, corkscrews and thickness you choose.
+- Three challenges: each one has its pair, only one gets the prize, or numbers and letters with gaps for the answers.
+- Emojis, names or your own pictures at both ends.
+- All the same colour (hard), each its own (easy), or in white to colour in.
+- PDF and SVG that print sharp at any size, and PNG at 300 dpi, with the solution apart. A4, A5, Letter and 8.5 × 8.5 in, portrait or landscape.
+- English, Español, Français, Deutsch and Português.
+
+No backend and no accounts: pictures never leave the browser.
+
+![Tanglets](public/og-image.png)
+
+## How it works
+
+1. The faces of a grid are painted in two colours and the ropes run along the borders between them, so at every point two ropes either cross or stay apart. A maximum flow finds as many separate ways from top to bottom as ropes, and random swaps make them alike in length and well mixed ([`src/lib/plan.ts`](src/lib/plan.ts)).
+2. The ropes are left to settle like real ones until the grid is gone, corkscrews are added on free stretches, and each crossing gets one rope over the other ([`src/lib/tangle.ts`](src/lib/tangle.ts)).
+3. Every puzzle is checked for places where the eye could take the wrong rope, and changed when there is any (`doubts` and `clearPlan` in the same file).
+4. Ropes are drawn once, and again for a short stretch wherever they go over ([`src/lib/draw.ts`](src/lib/draw.ts)).
+5. The sheet is a list of lines, shapes, pictures and texts in millimetres, from which SVG, PNG and PDF are made ([`src/lib/sheet.ts`](src/lib/sheet.ts), [`src/lib/export.ts`](src/lib/export.ts)).
+
+## Development
+
+```bash
+npm install
+npm run dev
+npm test
+npm run build
+```
+
+## License
+
+[MIT](LICENSE)

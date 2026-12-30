@@ -1,0 +1,10 @@
+# Tanglets
+
+> Make printable follow-the-rope puzzles: tangled ropes, hoses, pipes or snakes with corkscrews and your own pictures. PDF, PNG or SVG with the solution. Free.
+
+## Pages
+- [Tanglets: follow-the-rope puzzle maker to print](https://tanglets.vercel.app/): Make printable follow-the-rope puzzles: tangled ropes, hoses, pipes or snakes with corkscrews and your own pictures. PDF, PNG or SVG with the solution. Free.
+- [Privacy policy](https://tanglets.vercel.app/privacy.html): how pictures and data are handled.
+
+## About
+- [Marabunta Labs](https://marabunta-labs.vercel.app/): the lab that builds Tanglets and other free tools.

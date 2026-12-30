@@ -15,7 +15,7 @@ import { facesFor, frameFor, gridFor, layout, PAPERS, toSvg, type Design, type M
 import { clearPlan, tangle, THICKEST, type Pt } from './lib/tangle'
 import { track } from './lib/track'
 
-type Step = 'rope' | 'level' | 'ends' | 'print'
+type Step = 'rope' | 'level' | 'ends' | 'print' | 'more'
 const STEPS: [Step, Key][] = [['rope', 'stepRope'], ['level', 'stepLevel'], ['ends', 'stepEnds'], ['print', 'stepPrint']]
 type Level = 'easy' | 'medium' | 'hard' | 'expert'
 const LEVELS: Record<Level, { n: number; tangled: number; coils: number }> = { easy: { n: 3, tangled: 1, coils: 1 }, medium: { n: 5, tangled: 2.5, coils: 3 }, hard: { n: 7, tangled: 3, coils: 4 }, expert: { n: 10, tangled: 3, coils: 6 } }
@@ -88,7 +88,6 @@ export default function App() {
   const [withSolution, setWithSolution] = useState(true)
   const [solved, setSolved] = useState(false)
   const [status, setStatus] = useState('')
-  const [saved, setSaved] = useState(false)
 
   // ---------- from the settings to the sheet ----------
   // big tangles take a moment, so the controls do not wait for them
@@ -152,7 +151,7 @@ export default function App() {
   }
 
   // ---------- changes ----------
-  const go = (s: Step) => { setStep(s); setPainting(false); setSaved(false); scrollTo(0, 0) }
+  const go = (s: Step) => { setStep(s); setPainting(false); scrollTo(0, 0) }
   // shapes are filled by the app, not by hand
   const pick = (s: Shape) => { setShape(s); setWay('auto'); setPainting(false) }
   const openShape = async (f?: File) => {
@@ -172,7 +171,6 @@ export default function App() {
       else for (const [i, s] of sheets.entries()) await (type === 'png' ? exportPng : exportSvg)(s, i ? `${name}-solution` : name)
       track(`export_${type}`, { kind, ropes: n, mode, shape })
       setStatus('')
-      setSaved(true)
     } catch {
       setStatus(t('exportErr'))
     }
@@ -208,12 +206,14 @@ export default function App() {
         <strong className="logo"><img src="/logo.svg" alt="" width="30" height="30" />Tanglets</strong>
         <nav>{STEPS.map(([s, key]) => <button key={s} className={step === s ? 'on' : ''} aria-current={step === s ? 'step' : undefined} onClick={() => go(s)}>{t(key)}</button>)}</nav>
         <span className="spacer" />
+        <button className={step === 'more' ? 'on' : ''} onClick={() => go('more')}>{t('moreTab')}</button>
         <select className="lang" aria-label={t('language')} value={lang} onChange={(e) => setLang(e.target.value as Lang)}>
           {(Object.keys(LANGS) as Lang[]).map((l) => <option key={l} value={l}>{LANGS[l]}</option>)}
         </select>
       </header>
 
-      <div className="body">
+      {step === 'more' && <main className="others"><More here="tanglets" lang={lang} place="home" /></main>}
+      <div className="body" hidden={step === 'more'}>
         <aside>
           {step === 'rope' && (
             <>
@@ -322,13 +322,7 @@ export default function App() {
           )}
 
           {status && <p className="busy" role="status">{status}</p>}
-          {saved && <More here="tanglets" lang={lang} place="saved" />}
           {next && <button className="primary" onClick={() => go(next[0])}>{t('next')}: {t(next[1])} →</button>}
-          <footer>
-            {!saved && <More here="tanglets" lang={lang} place="foot" />}
-            <small><a href="https://ko-fi.com/marabunta" target="_blank" rel="noopener noreferrer"
-              onClick={() => track('kofi_click', { project: 'tanglets', link_url: 'https://ko-fi.com/marabunta' })}>{t('kofiText')}</a> · <a href="https://marabunta-labs.vercel.app">Marabunta Labs</a> · <a href="/privacy.html">{t('privacyLink')}</a></small>
-          </footer>
         </aside>
 
         <main className="work">
@@ -352,6 +346,10 @@ export default function App() {
           </>}
         </main>
       </div>
+      <footer>
+        <small><a href="https://ko-fi.com/marabunta" target="_blank" rel="noopener noreferrer"
+          onClick={() => track('kofi_click', { project: 'tanglets', link_url: 'https://ko-fi.com/marabunta' })}>{t('kofiText')}</a> · <a href="https://marabunta-labs.vercel.app">Marabunta Labs</a> · <a href="/privacy.html">{t('privacyLink')}</a></small>
+      </footer>
     </div>
   )
 }

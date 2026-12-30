@@ -114,6 +114,7 @@ const en = {
   readErr: 'That picture could not be read.',
   kofiText: 'Buy me a coffee',
   privacyLink: 'Privacy',
+  moreTab: 'More games',
 }
 
 export type Key = keyof typeof en
@@ -233,6 +234,7 @@ const es: Dict = {
   readErr: 'No se pudo leer esa imagen.',
   kofiText: 'Invítame a un café',
   privacyLink: 'Privacidad',
+  moreTab: 'Más juegos',
 }
 
 const fr: Dict = {
@@ -349,6 +351,7 @@ const fr: Dict = {
   readErr: 'Impossible de lire cette image.',
   kofiText: 'Offre-moi un café',
   privacyLink: 'Confidentialité',
+  moreTab: 'Plus de jeux',
 }
 
 const de: Dict = {
@@ -465,6 +468,7 @@ const de: Dict = {
   readErr: 'Dieses Bild konnte nicht gelesen werden.',
   kofiText: 'Spendier mir einen Kaffee',
   privacyLink: 'Datenschutz',
+  moreTab: 'Mehr Spiele',
 }
 
 const pt: Dict = {
@@ -581,6 +585,7 @@ const pt: Dict = {
   readErr: 'Não foi possível ler essa imagem.',
   kofiText: 'Paga-me um café',
   privacyLink: 'Privacidade',
+  moreTab: 'Mais jogos',
 }
 
 export const LANGS = { en: 'English', es: 'Español', fr: 'Français', de: 'Deutsch', pt: 'Português' } as const
